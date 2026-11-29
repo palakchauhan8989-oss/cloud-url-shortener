@@ -23,7 +23,7 @@
 <body>
   <div class="card">
     <h1>Cloud Smart Link & Media Tracker</h1>
-    <p>Create tracked links for URLs, photos, videos, or messages with custom aliases, expiry, QR code, and live analytics.</p>
+    <p>Create tracked links for URLs, photos, videos, or messages with custom aliases, expiry, per-device limits, QR code, and live analytics.</p>
 
     <form method="POST" action="/">
       <div class="grid">
@@ -55,6 +55,10 @@
         <div>
           <label for="max_clicks">Max Views / Clicks (Optional)</label>
           <input id="max_clicks" type="number" min="1" name="max_clicks" placeholder="e.g. 10" />
+        </div>
+        <div class="full">
+          <label for="max_per_device">Max Opens Per Device (Optional — e.g. 1 for one-time per device, or any number)</label>
+          <input id="max_per_device" type="number" min="1" name="max_per_device" placeholder="Leave blank for unlimited per device" />
         </div>
       </div>
       <button type="submit">Generate Smart Link</button>
