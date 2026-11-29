@@ -1,5 +1,7 @@
 import os
 import re
+import hmac
+import hashlib
 import string
 import random
 from datetime import datetime, timezone, timedelta
@@ -12,6 +14,7 @@ app = Flask(__name__)
 
 CLOUDANT_URL = os.environ.get("CLOUDANT_URL", "").rstrip("/")
 CLOUDANT_APIKEY = os.environ.get("CLOUDANT_APIKEY", "")
+APP_SECRET = os.environ.get("APP_SECRET", "") or (CLOUDANT_APIKEY[:24] if CLOUDANT_APIKEY else "dev-secret-key")
 URLS_DB = "urls"
 CLICKS_DB = "clicks"
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -113,18 +116,22 @@ def is_bot_or_preview(ua, raw_ua):
     return any(marker in low_ua for marker in bot_markers)
 
 
-def is_link_expired(doc):
-    expires_at = doc.get("expires_at_ts")
-    if expires_at and datetime.now(timezone.utc).timestamp() > float(expires_at):
-        return True, "This link has expired."
+def sign_value(val):
+    return hmac.new(APP_SECRET.encode("utf-8"), val.encode("utf-8"), hashlib.sha256).hexdigest()[:24]
 
-    max_clicks = doc.get("max_clicks")
-    if max_clicks:
-        current_clicks = count_clicks_for_code(doc.get("code") or doc.get("_id"))
-        if current_clicks >= int(max_clicks):
-            return True, "This link has reached its maximum click/view limit."
 
-    return False, ""
+def get_device_key(code):
+    cookie_val = (request.cookies.get(f"dev_{code}") or "").strip()
+    if ":" in cookie_val:
+        raw_id, sig = cookie_val.split(":", 1)
+        if raw_id and hmac.compare_digest(sign_value(f"{code}:{raw_id}"), sig):
+            return raw_id
+
+    raw_ua = request.headers.get("User-Agent", "")
+    ua = parse(raw_ua)
+    ip = get_client_ip()
+    fp_source = f"{code}|{ip}|{ua.os.family}|{ua.os.version_string}|{ua.browser.family}|{ua.device.family}"
+    return hashlib.sha256(fp_source.encode("utf-8")).hexdigest()[:16]
 
 
 def count_clicks_for_code(code):
@@ -140,7 +147,45 @@ def count_clicks_for_code(code):
     return 0
 
 
-def record_visit(code, media_type="link"):
+def count_device_clicks(code, device_key):
+    query = {
+        "selector": {"code": code, "device_key": device_key},
+        "limit": 500,
+    }
+    r = requests.post(
+        f"{CLOUDANT_URL}/{CLICKS_DB}/_find",
+        headers=cloudant_headers(),
+        json=query,
+        timeout=10,
+    )
+    if r.status_code == 200:
+        return len(r.json().get("docs", []))
+    return 0
+
+
+def check_link_access(doc, device_key):
+    expires_at = doc.get("expires_at_ts")
+    if expires_at and datetime.now(timezone.utc).timestamp() > float(expires_at):
+        return False, "This link has expired."
+
+    max_clicks = doc.get("max_clicks")
+    if max_clicks:
+        current_clicks = count_clicks_for_code(doc.get("code") or doc.get("_id"))
+        if current_clicks >= int(max_clicks):
+            return False, "This link has reached its total maximum click/view limit."
+
+    max_per_device = doc.get("max_per_device")
+    if max_per_device:
+        per_dev = int(max_per_device)
+        used_on_device = count_device_clicks(doc.get("code") or doc.get("_id"), device_key)
+        if used_on_device >= per_dev:
+            label = "1 time" if per_dev == 1 else f"{per_dev} times"
+            return False, f"This link can only be opened {label} per device. Your device limit has been reached."
+
+    return True, ""
+
+
+def record_visit(code, media_type="link", device_key=""):
     raw_ua = request.headers.get("User-Agent", "")
     ua = parse(raw_ua)
     if is_bot_or_preview(ua, raw_ua):
@@ -168,6 +213,7 @@ def record_visit(code, media_type="link"):
         "_id": click_id,
         "code": code,
         "media_type": media_type,
+        "device_key": device_key,
         "clicked_at": now_ist,
         "click_type": click_type,
         "device": device,
@@ -208,6 +254,7 @@ def index():
 
         expiry_hours_raw = (request.form.get("expiry_hours") or "").strip()
         max_clicks_raw = (request.form.get("max_clicks") or "").strip()
+        max_per_device_raw = (request.form.get("max_per_device") or "").strip()
 
         expires_at_ts = None
         if expiry_hours_raw:
@@ -226,6 +273,15 @@ def index():
                     max_clicks = mc
             except ValueError:
                 error = "Invalid max clicks value."
+
+        max_per_device = None
+        if max_per_device_raw and not error:
+            try:
+                mpd = int(max_per_device_raw)
+                if mpd > 0:
+                    max_per_device = mpd
+            except ValueError:
+                error = "Invalid max opens per device value."
 
         if not error and media_type != "message" and (len(target_url) < 8 or "." not in target_url):
             error = "Please enter a valid URL for Link, Photo, or Video."
@@ -252,6 +308,7 @@ def index():
                         "note_msg": note_msg,
                         "expires_at_ts": expires_at_ts,
                         "max_clicks": max_clicks,
+                        "max_per_device": max_per_device,
                         "created_at": datetime.now(timezone.utc).isoformat(),
                     }
                     res = requests.post(
@@ -291,101 +348,19 @@ def redirect_url(code):
     if not doc:
         return "Short URL not found", 404
 
-    expired, reason = is_link_expired(doc)
-    if expired:
-        return render_template("expired.html", reason=reason, code=code), 410
+    raw_ua = request.headers.get("User-Agent", "")
+    ua = parse(raw_ua)
+    device_key = get_device_key(code)
+
+    if not is_bot_or_preview(ua, raw_ua):
+        allowed, reason = check_link_access(doc, device_key)
+        if not allowed:
+            return render_template("expired.html", reason=reason, code=code), 410
 
     media_type = doc.get("media_type", "link")
     if media_type in ("photo", "video", "message"):
-        click_id = record_visit(code, media_type=media_type)
-        return render_template("media_view.html", item=doc, click_id=click_id or "")
-
-    record_visit(code, media_type="link")
-    return redirect(doc["long_url"], code=302)
-
-
-@app.route("/api/watch/<click_id>", methods=["POST"])
-def update_watch_time(click_id):
-    payload = request.get_json(silent=True) or {}
-    try:
-        seconds = max(0, int(float(payload.get("seconds", 0))))
-    except (TypeError, ValueError):
-        return jsonify({"ok": False}), 400
-
-    r = requests.get(f"{CLOUDANT_URL}/{CLICKS_DB}/{click_id}", headers=cloudant_headers(), timeout=10)
-    if r.status_code != 200:
-        return jsonify({"ok": False}), 404
-
-    doc = r.json()
-    current_best = int(doc.get("watch_seconds") or 0)
-    if seconds > current_best:
-        doc["watch_seconds"] = seconds
-        requests.put(
-            f"{CLOUDANT_URL}/{CLICKS_DB}/{click_id}",
-            headers=cloudant_headers(),
-            json=doc,
-            timeout=10,
-        )
-
-    return jsonify({"ok": True, "watch_seconds": max(seconds, current_best)})
-
-
-@app.route("/analytics/<code>")
-def analytics_page(code):
-    doc = get_url_doc(code)
-    if not doc:
-        return "Link not found", 404
-    base = request.host_url.rstrip("/")
-    short_url = f"{base}/{code}"
-    qr_url = f"https://api.qrserver.com/v1/create-qr-code/?size=180x180&data={quote(short_url)}"
-    return render_template("analytics.html", url_data=doc, short_url=short_url, qr_url=qr_url)
-
-
-@app.route("/api/analytics/<code>")
-def analytics_api(code):
-    query = {
-        "selector": {"code": code},
-        "limit": 200,
-    }
-    r = requests.post(
-        f"{CLOUDANT_URL}/{CLICKS_DB}/_find",
-        headers=cloudant_headers(),
-        json=query,
-        timeout=10,
-    )
-    docs = r.json().get("docs", []) if r.status_code == 200 else []
-    docs.sort(key=lambda d: d.get("clicked_at", ""), reverse=True)
-
-    browsers = {}
-    devices = {}
-    people = {}
-    total_watch_seconds = 0
-
-    for d in docs:
-        b = d.get("browser", "Unknown")
-        dv = d.get("device", "Unknown")
-        who = d.get("click_type") or "Friend / Visitor"
-        ws = int(d.get("watch_seconds") or 0)
-
-        browsers[b] = browsers.get(b, 0) + 1
-        devices[dv] = devices.get(dv, 0) + 1
-        people[who] = people.get(who, 0) + 1
-        total_watch_seconds += ws
-
-    your_clicks = sum(1 for d in docs if d.get("click_type") == "You")
-    friend_clicks = len(docs) - your_clicks
-
-    return jsonify({
-        "total_clicks": len(docs),
-        "your_clicks": your_clicks,
-        "friend_clicks": friend_clicks,
-        "total_watch_seconds": total_watch_seconds,
-        "browsers": browsers,
-        "devices": devices,
-        "people": people,
-        "recent_clicks": docs[:30],
-    })
-
-
-if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=True)
+        click_id = record_visit(code, media_type=media_type, device_key=device_key)
+        resp = make_response(render_template("media_view.html", item=doc, click_id=click_id or ""))
+    else:
+        record_visit(code, media_type="link", device_key=device_key)
+        resp = make_
