@@ -130,7 +130,7 @@ def get_device_key(code):
     raw_ua = request.headers.get("User-Agent", "")
     ua = parse(raw_ua)
     ip = get_client_ip()
-    fp_source = f"{code}|{ip}|{ua.os.family}|{ua.os.version_string}|{ua.browser.family}|{ua.device.family}"
+    fp_source = f"{code}|{ip}|{ua.os.family}|{ua.os.version_string}|{ua.device.family}"
     return hashlib.sha256(fp_source.encode("utf-8")).hexdigest()[:16]
 
 
@@ -363,4 +363,95 @@ def redirect_url(code):
         resp = make_response(render_template("media_view.html", item=doc, click_id=click_id or ""))
     else:
         record_visit(code, media_type="link", device_key=device_key)
-        resp = make_
+        resp = make_response(redirect(doc["long_url"], code=302))
+
+    signed_dev = f"{device_key}:{sign_value(f'{code}:{device_key}')}"
+    resp.set_cookie(f"dev_{code}", signed_dev, max_age=60 * 60 * 24 * 30, samesite="Lax")
+    return resp
+
+
+@app.route("/api/watch/<click_id>", methods=["POST"])
+def update_watch_time(click_id):
+    payload = request.get_json(silent=True) or {}
+    try:
+        seconds = max(0, int(float(payload.get("seconds", 0))))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False}), 400
+
+    r = requests.get(f"{CLOUDANT_URL}/{CLICKS_DB}/{click_id}", headers=cloudant_headers(), timeout=10)
+    if r.status_code != 200:
+        return jsonify({"ok": False}), 404
+
+    doc = r.json()
+    current_best = int(doc.get("watch_seconds") or 0)
+    if seconds > current_best:
+        doc["watch_seconds"] = seconds
+        requests.put(
+            f"{CLOUDANT_URL}/{CLICKS_DB}/{click_id}",
+            headers=cloudant_headers(),
+            json=doc,
+            timeout=10,
+        )
+
+    return jsonify({"ok": True, "watch_seconds": max(seconds, current_best)})
+
+
+@app.route("/analytics/<code>")
+def analytics_page(code):
+    doc = get_url_doc(code)
+    if not doc:
+        return "Link not found", 404
+    base = request.host_url.rstrip("/")
+    short_url = f"{base}/{code}"
+    qr_url = f"https://api.qrserver.com/v1/create-qr-code/?size=180x180&data={quote(short_url)}"
+    return render_template("analytics.html", url_data=doc, short_url=short_url, qr_url=qr_url)
+
+
+@app.route("/api/analytics/<code>")
+def analytics_api(code):
+    query = {
+        "selector": {"code": code},
+        "limit": 200,
+    }
+    r = requests.post(
+        f"{CLOUDANT_URL}/{CLICKS_DB}/_find",
+        headers=cloudant_headers(),
+        json=query,
+        timeout=10,
+    )
+    docs = r.json().get("docs", []) if r.status_code == 200 else []
+    docs.sort(key=lambda d: d.get("clicked_at", ""), reverse=True)
+
+    browsers = {}
+    devices = {}
+    people = {}
+    total_watch_seconds = 0
+
+    for d in docs:
+        b = d.get("browser", "Unknown")
+        dv = d.get("device", "Unknown")
+        who = d.get("click_type") or "Friend / Visitor"
+        ws = int(d.get("watch_seconds") or 0)
+
+        browsers[b] = browsers.get(b, 0) + 1
+        devices[dv] = devices.get(dv, 0) + 1
+        people[who] = people.get(who, 0) + 1
+        total_watch_seconds += ws
+
+    your_clicks = sum(1 for d in docs if d.get("click_type") == "You")
+    friend_clicks = len(docs) - your_clicks
+
+    return jsonify({
+        "total_clicks": len(docs),
+        "your_clicks": your_clicks,
+        "friend_clicks": friend_clicks,
+        "total_watch_seconds": total_watch_seconds,
+        "browsers": browsers,
+        "devices": devices,
+        "people": people,
+        "recent_clicks": docs[:30],
+    })
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 5000)), debug=True)
