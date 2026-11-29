@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Analytics - {{ url_data.code }}</title>
+  <style>
+    body {
+      font-family: Arial, sans-serif;
+      max-width: 860px;
+      margin: 40px auto;
+      padding: 0 16px;
+      background: #f7f9fc;
+      color: #1f2937;
+    }
+    .card {
+      background: #ffffff;
+      padding: 24px;
+      border-radius: 10px;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.08);
+    }
+    h1 {
+      margin-top: 0;
+      font-size: 22px;
+    }
+    .meta {
+      font-size: 14px;
+      line-height: 1.7;
+      margin-bottom: 16px;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin-top: 12px;
+    }
+    th, td {
+      border: 1px solid #e5e7eb;
+      padding: 8px 10px;
+      text-align: left;
+      font-size: 14px;
+    }
+    th {
+      background: #f1f5f9;
+    }
+    a {
+      color: #0f62fe;
+      text-decoration: none;
+    }
+    a:hover {
+      text-decoration: underline;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>Click Analytics: /{{ url_data.code }}</h1>
+    <div class="meta">
+      <div><strong>Target URL:</strong> {{ url_data.long_url }}</div>
+      <div><strong>Total Clicks:</strong> <span id="totalClicks">0</span></div>
+      <div>
+        <strong>Your Clicks:</strong> <span id="yourClicks">0</span> |
+        <strong>Friends / Others Clicks:</strong> <span id="friendClicks">0</span>
+      </div>
+      <div><strong>Devices:</strong> <span id="devicesSummary">-</span></div>
+      <div><strong>Browsers:</strong> <span id="browsersSummary">-</span></div>
+      <div><strong>Countries:</strong> <span id="countriesSummary">-</span></div>
+      <div style="margin-top: 8px;"><a href="/">Shorten another URL</a></div>
+    </div>
+
+    <h3>Recent Clicks</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Time (UTC)</th>
+          <th>Device</th>
+          <th>Browser</th>
+          <th>OS</th>
+          <th>Country</th>
+          <th>Who</th>
+        </tr>
+      </thead>
+      <tbody id="clicksTable"></tbody>
+    </table>
+  </div>
+
+  <script>
+    const code = "{{ url_data.code }}";
+
+    async function loadStats() {
+      const res = await fetch(`/api/analytics/${code}`);
+      const data = await res.json();
+
+      document.getElementById("totalClicks").textContent = data.total_clicks;
+      document.getElementById("yourClicks").textContent = data.your_clicks;
+      document.getElementById("friendClicks").textContent = data.friend_clicks;
+      document.getElementById("devicesSummary").textContent = JSON.stringify(data.devices);
+      document.getElementById("browsersSummary").textContent = JSON.stringify(data.browsers);
+      document.getElementById("countriesSummary").textContent = JSON.stringify(data.countries);
+
+      const tbody = document.getElementById("clicksTable");
+      tbody.innerHTML = data.recent_clicks.map(c => `
+        <tr>
+          <td>${c.clicked_at}</td>
+          <td>${c.device}</td>
+          <td>${c.browser}</td>
+          <td>${c.os_name}</td>
+          <td>${c.country}</td>
+          <td>${c.click_type || "Friend / Visitor"}</td>
+        </tr>
+      `).join("");
+    }
+
+    loadStats();
+    setInterval(loadStats, 5000);
+  </script>
+</body>
+</html>
