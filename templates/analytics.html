@@ -7,7 +7,7 @@
   <style>
     body {
       font-family: Arial, sans-serif;
-      max-width: 860px;
+      max-width: 920px;
       margin: 40px auto;
       padding: 0 16px;
       background: #f7f9fc;
@@ -61,9 +61,10 @@
         <strong>Your Clicks:</strong> <span id="yourClicks">0</span> |
         <strong>Friends / Others Clicks:</strong> <span id="friendClicks">0</span>
       </div>
+      <div><strong>Who Opened:</strong> <span id="peopleSummary">-</span></div>
+      <div><strong>Locations:</strong> <span id="locationsSummary">-</span></div>
       <div><strong>Devices:</strong> <span id="devicesSummary">-</span></div>
       <div><strong>Browsers:</strong> <span id="browsersSummary">-</span></div>
-      <div><strong>Countries:</strong> <span id="countriesSummary">-</span></div>
       <div style="margin-top: 8px;"><a href="/">Shorten another URL</a></div>
     </div>
 
@@ -71,12 +72,12 @@
     <table>
       <thead>
         <tr>
-          <th>Time (UTC)</th>
+          <th>When (IST)</th>
+          <th>Who</th>
+          <th>Location (City / Region / Country)</th>
           <th>Device</th>
           <th>Browser</th>
           <th>OS</th>
-          <th>Country</th>
-          <th>Who</th>
         </tr>
       </thead>
       <tbody id="clicksTable"></tbody>
@@ -86,6 +87,12 @@
   <script>
     const code = "{{ url_data.code }}";
 
+    function formatMap(obj) {
+      const entries = Object.entries(obj || {});
+      if (!entries.length) return "-";
+      return entries.map(([k, v]) => `${k}: ${v}`).join(" | ");
+    }
+
     async function loadStats() {
       const res = await fetch(`/api/analytics/${code}`);
       const data = await res.json();
@@ -93,21 +100,25 @@
       document.getElementById("totalClicks").textContent = data.total_clicks;
       document.getElementById("yourClicks").textContent = data.your_clicks;
       document.getElementById("friendClicks").textContent = data.friend_clicks;
-      document.getElementById("devicesSummary").textContent = JSON.stringify(data.devices);
-      document.getElementById("browsersSummary").textContent = JSON.stringify(data.browsers);
-      document.getElementById("countriesSummary").textContent = JSON.stringify(data.countries);
+      document.getElementById("peopleSummary").textContent = formatMap(data.people);
+      document.getElementById("locationsSummary").textContent = formatMap(data.locations);
+      document.getElementById("devicesSummary").textContent = formatMap(data.devices);
+      document.getElementById("browsersSummary").textContent = formatMap(data.browsers);
 
       const tbody = document.getElementById("clicksTable");
-      tbody.innerHTML = data.recent_clicks.map(c => `
-        <tr>
-          <td>${c.clicked_at}</td>
-          <td>${c.device}</td>
-          <td>${c.browser}</td>
-          <td>${c.os_name}</td>
-          <td>${c.country}</td>
-          <td>${c.click_type || "Friend / Visitor"}</td>
-        </tr>
-      `).join("");
+      tbody.innerHTML = data.recent_clicks.map(c => {
+        const loc = c.location || [c.city, c.region, c.country].filter(Boolean).join(", ") || "Unknown";
+        return `
+          <tr>
+            <td>${c.clicked_at}</td>
+            <td><strong>${c.click_type || "Friend / Visitor"}</strong></td>
+            <td>${loc}</td>
+            <td>${c.device}</td>
+            <td>${c.browser}</td>
+            <td>${c.os_name}</td>
+          </tr>
+        `;
+      }).join("");
     }
 
     loadStats();
