@@ -83,6 +83,18 @@ def get_client_ip():
     return request.remote_addr or "Unknown"
 
 
+def is_bot_or_preview(ua, raw_ua):
+    low_ua = (raw_ua or "").lower()
+    bot_markers = (
+        "whatsapp", "facebookexternalhit", "facebot", "telegrambot",
+        "twitterbot", "linkedinbot", "slackbot", "discordbot",
+        "googlebot", "bingbot", "yandex", "curl", "python-requests", "bot", "crawler", "spider"
+    )
+    if ua.is_bot:
+        return True
+    return any(marker in low_ua for marker in bot_markers)
+
+
 def format_location(city, region, country):
     parts = []
     for item in (city, region, country):
@@ -105,7 +117,8 @@ def lookup_location(ip):
                 city = data.get("city") or "Unknown"
                 region = data.get("region") or "Unknown"
                 country = data.get("country") or "Unknown"
-                return city, region, country
+                if country != "Unknown":
+                    return city, region, country
     except Exception:
         pass
 
@@ -118,7 +131,8 @@ def lookup_location(ip):
                 city = data.get("city") or "Unknown"
                 region = data.get("regionName") or "Unknown"
                 country = data.get("country") or "Unknown"
-                return city, region, country
+                if country != "Unknown":
+                    return city, region, country
     except Exception:
         pass
 
@@ -131,7 +145,8 @@ def lookup_location(ip):
                 city = data.get("city") or "Unknown"
                 region = data.get("region") or "Unknown"
                 country = data.get("country_name") or "Unknown"
-                return city, region, country
+                if country != "Unknown":
+                    return city, region, country
     except Exception:
         pass
 
@@ -192,12 +207,18 @@ def redirect_url(code):
         return "Short URL not found", 404
 
     long_url = doc["long_url"]
-    ua = parse(request.headers.get("User-Agent", ""))
+    raw_ua = request.headers.get("User-Agent", "")
+    ua = parse(raw_ua)
+
+    # WhatsApp / crawler link previews count na hon
+    if is_bot_or_preview(ua, raw_ua):
+        return redirect(long_url, code=302)
+
     ip = get_client_ip()
     city, region, country = lookup_location(ip)
     location_str = format_location(city, region, country)
 
-    device = "Mobile" if ua.is_mobile else ("Tablet" if ua.is_tablet else ("PC" if ua.is_pc else "Bot/Other"))
+    device = "Mobile" if ua.is_mobile else ("Tablet" if ua.is_tablet else ("PC" if ua.is_pc else "Other"))
     browser = ua.browser.family or "Unknown"
     os_name = ua.os.family or "Unknown"
 
