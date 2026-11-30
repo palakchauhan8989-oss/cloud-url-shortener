@@ -11,13 +11,13 @@
     video { object-fit: contain; }
     iframe { height: 420px; border: 0; }
     .note { margin-top: 12px; padding: 12px; background: #f1f5f9; border-radius: 8px; }
-    .meta { margin-top: 10px; font-size: 13px; color: #4b5563; }
-    .debug { margin-top: 6px; font-size: 12px; color: #6b7280; }
+    .meta { margin-top: 12px; font-size: 14px; color: #1f2937; font-weight: bold; }
+    .status { margin-top: 6px; font-size: 12px; color: #4b5563; }
   </style>
 </head>
 <body>
   <div class="card">
-    <h2>Shared {{ item.media_type | capitalize }}</h2>
+    <h2>Shared {{ (item.media_type or "media") | capitalize }}</h2>
     {% if item.note_msg %}
       <div class="note">{{ item.note_msg }}</div>
     {% endif %}
@@ -26,137 +26,83 @@
       <img src="{{ item.long_url }}" alt="Shared Photo" />
     {% elif item.media_type == "video" and item.long_url %}
       <div id="videoContainer"></div>
-      <div class="meta">Tracked Watch Time: <strong id="watchSec">0</strong>s <span id="watchStatus"></span></div>
-      <div class="debug" id="debugInfo">Session ID: {{ click_id or "MISSING" }}</div>
+      <div class="meta">Watch Time: <span id="watchSec">0</span>s</div>
+      <div class="status" id="syncStatus">Session: {{ click_id if click_id else "MISSING" }}</div>
     {% elif item.long_url %}
-      <p style="margin-top: 14px;"><a href="{{ item.long_url }}" target="_blank">Open Attached Link</a></p>
+      <p style="margin-top: 14px;"><a href="{{ item.long_url }}" target="_blank" rel="noopener">Open Link</a></p>
     {% endif %}
   </div>
 
-  {% if item.media_type == "video" and click_id %}
+  {% if item.media_type == "video" %}
   <script>
-    const clickId = {{ click_id | tojson }};
+    const clickId = {{ (click_id or "") | tojson }};
     const rawUrl = {{ (item.long_url or "") | tojson }};
     const container = document.getElementById("videoContainer");
     const watchEl = document.getElementById("watchSec");
-    const statusEl = document.getElementById("watchStatus");
-    const debugEl = document.getElementById("debugInfo");
+    const statusEl = document.getElementById("syncStatus");
 
-    let watchedSeconds = 0;
-    let lastSyncedSeconds = 0;
-    let isPlaying = false;
+    let secondsWatched = 0;
+    let lastSent = 0;
 
-    function extractYouTubeId(url) {
-      const m = url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/);
-      return m ? m[1] : null;
+    function getYouTubeId(url) {
+      const match = url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/);
+      return match ? match[1] : null;
     }
 
-    async function syncWatchTime(force = false) {
-      const secToSend = Math.floor(watchedSeconds);
+    const ytId = getYouTubeId(rawUrl);
+    if (ytId) {
+      container.innerHTML = `<iframe src="https://www.youtube.com/embed/${ytId}" allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
+    } else {
+      container.innerHTML = `<video id="player" controls playsinline preload="metadata" src="${rawUrl}"></video>`;
+    }
+
+    async function sendWatchTime(force = false) {
       if (!clickId) {
-        statusEl.textContent = "(no session id)";
+        statusEl.textContent = "Session ID missing (click not saved in DB)";
         return;
       }
-      if (!force && secToSend <= lastSyncedSeconds) return;
-      if (secToSend <= 0) return;
+      if (secondsWatched <= 0) return;
+      if (!force && secondsWatched - lastSent < 2) return;
 
       try {
         const res = await fetch(`/api/watch/${encodeURIComponent(clickId)}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ seconds: secToSend }),
+          body: JSON.stringify({ seconds: secondsWatched }),
           keepalive: true
         });
         const data = await res.json().catch(() => ({}));
         if (res.ok && data.ok) {
-          const saved = Number(data.watch_seconds || secToSend);
-          lastSyncedSeconds = Math.max(lastSyncedSeconds, saved);
-          watchedSeconds = Math.max(watchedSeconds, saved);
-          watchEl.textContent = watchedSeconds;
-          statusEl.textContent = `(saved ${saved}s)`;
+          lastSent = Math.max(lastSent, Number(data.watch_seconds || secondsWatched));
+          secondsWatched = Math.max(secondsWatched, lastSent);
+          watchEl.textContent = secondsWatched;
+          statusEl.textContent = `Synced to database: ${lastSent}s`;
         } else {
-          statusEl.textContent = `(error ${res.status}: ${data.error || "failed"})`;
+          statusEl.textContent = `Sync failed (${res.status}): ${data.error || "error"}`;
         }
-      } catch (err) {
-        statusEl.textContent = `(network error: ${err.message})`;
+      } catch (e) {
+        statusEl.textContent = `Network error while syncing`;
       }
     }
 
-    const ytId = extractYouTubeId(rawUrl);
-
-    if (ytId) {
-      container.innerHTML = `<iframe src="https://www.youtube.com/embed/${ytId}?enablejsapi=1" allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
-      debugEl.textContent = `Session ID: ${clickId} | Mode: YouTube Embed`;
-      setInterval(() => {
-        if (!document.hidden) {
-          watchedSeconds += 2;
-          watchEl.textContent = watchedSeconds;
-          if (watchedSeconds - lastSyncedSeconds >= 4) {
-            syncWatchTime(false);
-          }
+    setInterval(() => {
+      if (!document.hidden) {
+        secondsWatched += 1;
+        watchEl.textContent = secondsWatched;
+        if (secondsWatched % 3 === 0) {
+          sendWatchTime(false);
         }
-      }, 2000);
-    } else {
-      container.innerHTML = `<video id="vidPlayer" controls playsinline preload="metadata" src="${rawUrl}"></video>`;
-      const vid = document.getElementById("vidPlayer");
-      debugEl.textContent = `Session ID: ${clickId} | Mode: Direct Video`;
-
-      vid.addEventListener("play", () => {
-        isPlaying = true;
-      });
-
-      vid.addEventListener("timeupdate", () => {
-        if (!vid.paused && !vid.ended) {
-          isPlaying = true;
-          if (vid.currentTime > watchedSeconds) {
-            watchedSeconds = Math.floor(vid.currentTime);
-            watchEl.textContent = watchedSeconds;
-          }
-        }
-      });
-
-      vid.addEventListener("pause", () => {
-        isPlaying = false;
-        if (vid.currentTime > watchedSeconds) {
-          watchedSeconds = Math.floor(vid.currentTime);
-        }
-        watchEl.textContent = watchedSeconds;
-        syncWatchTime(true);
-      });
-
-      vid.addEventListener("ended", () => {
-        isPlaying = false;
-        const finalSec = Math.floor(vid.duration || watchedSeconds);
-        if (finalSec > watchedSeconds) {
-          watchedSeconds = finalSec;
-        }
-        watchEl.textContent = watchedSeconds;
-        syncWatchTime(true);
-      });
-
-      setInterval(() => {
-        if (isPlaying && !vid.paused && !vid.ended && !document.hidden) {
-          if (vid.currentTime > watchedSeconds) {
-            watchedSeconds = Math.floor(vid.currentTime);
-          } else {
-            watchedSeconds += 3;
-          }
-          watchEl.textContent = watchedSeconds;
-          if (watchedSeconds - lastSyncedSeconds >= 3) {
-            syncWatchTime(false);
-          }
-        }
-      }, 3000);
-    }
+      }
+    }, 1000);
 
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
-        syncWatchTime(true);
+        sendWatchTime(true);
       }
     });
 
-    window.addEventListener("pagehide", () => {
-      syncWatchTime(true);
+    window.addEventListener("beforeunload", () => {
+      sendWatchTime(true);
     });
   </script>
   {% endif %}
