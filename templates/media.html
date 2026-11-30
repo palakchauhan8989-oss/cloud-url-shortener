@@ -12,6 +12,7 @@
     iframe { height: 420px; border: 0; }
     .note { margin-top: 12px; padding: 12px; background: #f1f5f9; border-radius: 8px; }
     .meta { margin-top: 10px; font-size: 13px; color: #4b5563; }
+    .debug { margin-top: 6px; font-size: 12px; color: #6b7280; }
   </style>
 </head>
 <body>
@@ -26,6 +27,7 @@
     {% elif item.media_type == "video" and item.long_url %}
       <div id="videoContainer"></div>
       <div class="meta">Tracked Watch Time: <strong id="watchSec">0</strong>s <span id="watchStatus"></span></div>
+      <div class="debug" id="debugInfo">Session ID: {{ click_id or "MISSING" }}</div>
     {% elif item.long_url %}
       <p style="margin-top: 14px;"><a href="{{ item.long_url }}" target="_blank">Open Attached Link</a></p>
     {% endif %}
@@ -33,11 +35,12 @@
 
   {% if item.media_type == "video" and click_id %}
   <script>
-    const clickId = "{{ click_id }}";
+    const clickId = {{ click_id | tojson }};
     const rawUrl = {{ (item.long_url or "") | tojson }};
     const container = document.getElementById("videoContainer");
     const watchEl = document.getElementById("watchSec");
     const statusEl = document.getElementById("watchStatus");
+    const debugEl = document.getElementById("debugInfo");
 
     let watchedSeconds = 0;
     let lastSyncedSeconds = 0;
@@ -50,28 +53,32 @@
 
     async function syncWatchTime(force = false) {
       const secToSend = Math.floor(watchedSeconds);
+      if (!clickId) {
+        statusEl.textContent = "(no session id)";
+        return;
+      }
       if (!force && secToSend <= lastSyncedSeconds) return;
       if (secToSend <= 0) return;
 
       try {
-        const res = await fetch(`/api/watch/${clickId}`, {
+        const res = await fetch(`/api/watch/${encodeURIComponent(clickId)}`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ seconds: secToSend }),
           keepalive: true
         });
-        if (res.ok) {
-          const data = await res.json();
+        const data = await res.json().catch(() => ({}));
+        if (res.ok && data.ok) {
           const saved = Number(data.watch_seconds || secToSend);
           lastSyncedSeconds = Math.max(lastSyncedSeconds, saved);
           watchedSeconds = Math.max(watchedSeconds, saved);
           watchEl.textContent = watchedSeconds;
-          statusEl.textContent = "(synced)";
+          statusEl.textContent = `(saved ${saved}s)`;
         } else {
-          statusEl.textContent = `(sync failed: ${res.status})`;
+          statusEl.textContent = `(error ${res.status}: ${data.error || "failed"})`;
         }
       } catch (err) {
-        statusEl.textContent = "(offline/retry)";
+        statusEl.textContent = `(network error: ${err.message})`;
       }
     }
 
@@ -79,6 +86,7 @@
 
     if (ytId) {
       container.innerHTML = `<iframe src="https://www.youtube.com/embed/${ytId}?enablejsapi=1" allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
+      debugEl.textContent = `Session ID: ${clickId} | Mode: YouTube Embed`;
       setInterval(() => {
         if (!document.hidden) {
           watchedSeconds += 2;
@@ -91,6 +99,7 @@
     } else {
       container.innerHTML = `<video id="vidPlayer" controls playsinline preload="metadata" src="${rawUrl}"></video>`;
       const vid = document.getElementById("vidPlayer");
+      debugEl.textContent = `Session ID: ${clickId} | Mode: Direct Video`;
 
       vid.addEventListener("play", () => {
         isPlaying = true;
