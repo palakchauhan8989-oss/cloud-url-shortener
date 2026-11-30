@@ -227,7 +227,7 @@ def record_visit(code, media_type="link", device_key=""):
             f"{CLOUDANT_URL}/{CLICKS_DB}",
             headers=cloudant_headers(),
             json=click_doc,
-            timeout=5,
+            timeout=10,
         )
         if res.status_code in (200, 201, 202):
             return click_id
@@ -342,8 +342,8 @@ def index():
 def redirect_url(code):
     try:
         doc = get_url_doc(code)
-    except Exception:
-        return "Database error", 500
+    except Exception as exc:
+        return f"Database error: {exc}", 500
 
     if not doc:
         return "Short URL not found", 404
@@ -352,22 +352,25 @@ def redirect_url(code):
     ua = parse(raw_ua)
     device_key = get_device_key(code)
 
-    if not is_bot_or_preview(ua, raw_ua):
-        allowed, reason = check_link_access(doc, device_key)
-        if not allowed:
-            return render_template("expired.html", reason=reason, code=code), 410
+    try:
+        if not is_bot_or_preview(ua, raw_ua):
+            allowed, reason = check_link_access(doc, device_key)
+            if not allowed:
+                return render_template("expired.html", reason=reason, code=code), 410
 
-    media_type = doc.get("media_type", "link")
-    if media_type in ("photo", "video", "message"):
-        click_id = record_visit(code, media_type=media_type, device_key=device_key)
-        resp = make_response(render_template("media_view.html", item=doc, click_id=click_id or ""))
-    else:
-        record_visit(code, media_type="link", device_key=device_key)
-        resp = make_response(redirect(doc["long_url"], code=302))
+        media_type = doc.get("media_type", "link")
+        if media_type in ("photo", "video", "message"):
+            click_id = record_visit(code, media_type=media_type, device_key=device_key)
+            resp = make_response(render_template("media_view.html", item=doc, click_id=click_id or ""))
+        else:
+            record_visit(code, media_type="link", device_key=device_key)
+            resp = make_response(redirect(doc["long_url"], code=302))
 
-    signed_dev = f"{device_key}:{sign_value(f'{code}:{device_key}')}"
-    resp.set_cookie(f"dev_{code}", signed_dev, max_age=60 * 60 * 24 * 30, samesite="Lax")
-    return resp
+        signed_dev = f"{device_key}:{sign_value(f'{code}:{device_key}')}"
+        resp.set_cookie(f"dev_{code}", signed_dev, max_age=60 * 60 * 24 * 30, samesite="Lax")
+        return resp
+    except Exception as exc:
+        return f"Redirect error: {exc}", 500
 
 
 @app.route("/api/watch/<click_id>", methods=["POST"])
