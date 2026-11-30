@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shared Content - {{ item.code }}</title>
+  <style>
+    body { font-family: Arial, sans-serif; max-width: 780px; margin: 40px auto; padding: 0 16px; background: #f7f9fc; color: #1f2937; }
+    .card { background: #ffffff; padding: 24px; border-radius: 10px; box-shadow: 0 4px 14px rgba(0,0,0,0.08); }
+    img, video, iframe { width: 100%; max-height: 450px; border-radius: 8px; margin-top: 12px; background: #000; }
+    video { object-fit: contain; }
+    iframe { height: 420px; border: 0; }
+    .note { margin-top: 12px; padding: 12px; background: #f1f5f9; border-radius: 8px; }
+    .meta { margin-top: 10px; font-size: 13px; color: #4b5563; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h2>Shared {{ item.media_type | capitalize }}</h2>
+    {% if item.note_msg %}
+      <div class="note">{{ item.note_msg }}</div>
+    {% endif %}
+
+    {% if item.media_type == "photo" and item.long_url %}
+      <img src="{{ item.long_url }}" alt="Shared Photo" />
+    {% elif item.media_type == "video" and item.long_url %}
+      <div id="videoContainer"></div>
+      <div class="meta">Tracked Watch Time: <strong id="watchSec">0</strong>s <span id="watchStatus"></span></div>
+    {% elif item.long_url %}
+      <p style="margin-top: 14px;"><a href="{{ item.long_url }}" target="_blank">Open Attached Link</a></p>
+    {% endif %}
+  </div>
+
+  {% if item.media_type == "video" and click_id %}
+  <script>
+    const clickId = "{{ click_id }}";
+    const rawUrl = {{ (item.long_url or "") | tojson }};
+    const container = document.getElementById("videoContainer");
+    const watchEl = document.getElementById("watchSec");
+    const statusEl = document.getElementById("watchStatus");
+
+    let watchedSeconds = 0;
+    let lastSyncedSeconds = 0;
+    let isPlaying = false;
+
+    function extractYouTubeId(url) {
+      const m = url.match(/(?:youtube\.com\/(?:watch\?v=|embed\/|shorts\/)|youtu\.be\/)([A-Za-z0-9_-]{6,})/);
+      return m ? m[1] : null;
+    }
+
+    async function syncWatchTime(force = false) {
+      const secToSend = Math.floor(watchedSeconds);
+      if (!force && secToSend <= lastSyncedSeconds) return;
+      if (secToSend <= 0) return;
+
+      try {
+        const res = await fetch(`/api/watch/${clickId}`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ seconds: secToSend }),
+          keepalive: true
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const saved = Number(data.watch_seconds || secToSend);
+          lastSyncedSeconds = Math.max(lastSyncedSeconds, saved);
+          watchedSeconds = Math.max(watchedSeconds, saved);
+          watchEl.textContent = watchedSeconds;
+          statusEl.textContent = "(synced)";
+        } else {
+          statusEl.textContent = `(sync failed: ${res.status})`;
+        }
+      } catch (err) {
+        statusEl.textContent = "(offline/retry)";
+      }
+    }
+
+    const ytId = extractYouTubeId(rawUrl);
+
+    if (ytId) {
+      container.innerHTML = `<iframe src="https://www.youtube.com/embed/${ytId}?enablejsapi=1" allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
+      setInterval(() => {
+        if (!document.hidden) {
+          watchedSeconds += 2;
+          watchEl.textContent = watchedSeconds;
+          if (watchedSeconds - lastSyncedSeconds >= 4) {
+            syncWatchTime(false);
+          }
+        }
+      }, 2000);
+    } else {
+      container.innerHTML = `<video id="vidPlayer" controls playsinline preload="metadata" src="${rawUrl}"></video>`;
+      const vid = document.getElementById("vidPlayer");
+
+      vid.addEventListener("play", () => {
+        isPlaying = true;
+      });
+
+      vid.addEventListener("timeupdate", () => {
+        if (!vid.paused && !vid.ended) {
+          isPlaying = true;
+          if (vid.currentTime > watchedSeconds) {
+            watchedSeconds = Math.floor(vid.currentTime);
+            watchEl.textContent = watchedSeconds;
+          }
+        }
+      });
+
+      vid.addEventListener("pause", () => {
+        isPlaying = false;
+        if (vid.currentTime > watchedSeconds) {
+          watchedSeconds = Math.floor(vid.currentTime);
+        }
+        watchEl.textContent = watchedSeconds;
+        syncWatchTime(true);
+      });
+
+      vid.addEventListener("ended", () => {
+        isPlaying = false;
+        const finalSec = Math.floor(vid.duration || watchedSeconds);
+        if (finalSec > watchedSeconds) {
+          watchedSeconds = finalSec;
+        }
+        watchEl.textContent = watchedSeconds;
+        syncWatchTime(true);
+      });
+
+      setInterval(() => {
+        if (isPlaying && !vid.paused && !vid.ended && !document.hidden) {
+          if (vid.currentTime > watchedSeconds) {
+            watchedSeconds = Math.floor(vid.currentTime);
+          } else {
+            watchedSeconds += 3;
+          }
+          watchEl.textContent = watchedSeconds;
+          if (watchedSeconds - lastSyncedSeconds >= 3) {
+            syncWatchTime(false);
+          }
+        }
+      }, 3000);
+    }
+
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        syncWatchTime(true);
+      }
+    });
+
+    window.addEventListener("pagehide", () => {
+      syncWatchTime(true);
+    });
+  </script>
+  {% endif %}
+</body>
+</html>
