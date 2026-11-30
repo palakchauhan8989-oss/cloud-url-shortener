@@ -376,24 +376,31 @@ def update_watch_time(click_id):
     try:
         seconds = max(0, int(float(payload.get("seconds", 0))))
     except (TypeError, ValueError):
-        return jsonify({"ok": False}), 400
+        return jsonify({"ok": False, "error": "invalid seconds"}), 400
 
-    r = requests.get(f"{CLOUDANT_URL}/{CLICKS_DB}/{click_id}", headers=cloudant_headers(), timeout=10)
-    if r.status_code != 200:
-        return jsonify({"ok": False}), 404
+    try:
+        r = requests.get(f"{CLOUDANT_URL}/{CLICKS_DB}/{click_id}", headers=cloudant_headers(), timeout=10)
+        if r.status_code != 200:
+            return jsonify({"ok": False, "error": f"not found ({r.status_code})"}), 404
 
-    doc = r.json()
-    current_best = int(doc.get("watch_seconds") or 0)
-    if seconds > current_best:
-        doc["watch_seconds"] = seconds
-        requests.put(
-            f"{CLOUDANT_URL}/{CLICKS_DB}/{click_id}",
-            headers=cloudant_headers(),
-            json=doc,
-            timeout=10,
-        )
+        doc = r.json()
+        current_best = int(doc.get("watch_seconds") or 0)
+        new_best = max(seconds, current_best)
 
-    return jsonify({"ok": True, "watch_seconds": max(seconds, current_best)})
+        if new_best > current_best:
+            doc["watch_seconds"] = new_best
+            put_r = requests.put(
+                f"{CLOUDANT_URL}/{CLICKS_DB}/{click_id}",
+                headers=cloudant_headers(),
+                json=doc,
+                timeout=10,
+            )
+            if put_r.status_code not in (200, 201, 202):
+                return jsonify({"ok": False, "error": f"cloudant put failed ({put_r.status_code})"}), 500
+
+        return jsonify({"ok": True, "watch_seconds": new_best})
+    except Exception as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 500
 
 
 @app.route("/analytics/<code>")
