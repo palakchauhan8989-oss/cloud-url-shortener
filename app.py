@@ -236,6 +236,100 @@ def record_visit(code, media_type="link", device_key=""):
     return None
 
 
+def build_media_fallback_html(doc, click_id):
+    media_type = doc.get("media_type", "media")
+    long_url = doc.get("long_url") or ""
+    note_msg = doc.get("note_msg") or ""
+    note_block = (
+        f'<div style="margin-top:12px;padding:12px;background:#f1f5f9;border-radius:8px;">{note_msg}</div>'
+        if note_msg else ""
+    )
+
+    if media_type == "photo" and long_url:
+        body_media = f'<img src="{long_url}" alt="Shared Photo" style="width:100%;max-height:450px;border-radius:8px;margin-top:12px;object-fit:contain;" />'
+    elif media_type == "video" and long_url:
+        yt_match = re.search(r"(?:youtube\.com/(?:watch\?v=|embed/|shorts/)|youtu\.be/)([A-Za-z0-9_-]{6,})", long_url)
+        if yt_match:
+            yt_id = yt_match.group(1)
+            player_html = f'<iframe src="https://www.youtube.com/embed/{yt_id}" style="width:100%;height:420px;border:0;border-radius:8px;margin-top:12px;" allow="autoplay; encrypted-media" allowfullscreen></iframe>'
+        else:
+            player_html = f'<video id="player" controls playsinline preload="metadata" src="{long_url}" style="width:100%;max-height:450px;border-radius:8px;margin-top:12px;background:#000;object-fit:contain;"></video>'
+
+        body_media = f"""
+        {player_html}
+        <div style="margin-top:12px;font-size:14px;font-weight:bold;color:#1f2937;">
+          Watch Time: <span id="watchSec">0</span>s <span id="syncStatus" style="font-weight:normal;font-size:12px;color:#4b5563;"></span>
+        </div>
+        <script>
+          const clickId = {click_id!r};
+          let watched = 0;
+          let lastSent = 0;
+          const watchEl = document.getElementById("watchSec");
+          const statusEl = document.getElementById("syncStatus");
+
+          async function sendSec(force = false) {{
+            if (!clickId || watched <= 0) return;
+            if (!force && watched - lastSent < 2) return;
+            try {{
+              const r = await fetch(`/api/watch/${{encodeURIComponent(clickId)}}`, {{
+                method: "POST",
+                headers: {{ "Content-Type": "application/json" }},
+                body: JSON.stringify({{ seconds: watched }}),
+                keepalive: true
+              }});
+              const d = await r.json().catch(() => ({{}}));
+              if (r.ok && d.ok) {{
+                lastSent = Math.max(lastSent, Number(d.watch_seconds || watched));
+                watched = Math.max(watched, lastSent);
+                watchEl.textContent = watched;
+                statusEl.textContent = `(saved ${{lastSent}}s)`;
+              }}
+            }} catch (e) {{}}
+          }}
+
+          setInterval(() => {{
+            if (!document.hidden) {{
+              watched += 1;
+              watchEl.textContent = watched;
+              if (watched % 3 === 0) {{
+                sendSec(false);
+              }}
+            }}
+          }}, 1000);
+
+          document.addEventListener("visibilitychange", () => {{
+            if (document.hidden) {{
+              sendSec(true);
+            }}
+          }});
+
+          window.addEventListener("beforeunload", () => {{
+            sendSec(true);
+          }});
+        </script>
+        """
+    elif long_url:
+        body_media = f'<p style="margin-top:14px;"><a href="{long_url}" target="_blank" rel="noopener">Open Attached Link</a></p>'
+    else:
+        body_media = ""
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shared Content</title>
+</head>
+<body style="font-family:Arial,sans-serif;max-width:780px;margin:40px auto;padding:0 16px;background:#f7f9fc;color:#1f2937;">
+  <div style="background:#ffffff;padding:24px;border-radius:10px;box-shadow:0 4px 14px rgba(0,0,0,0.08);">
+    <h2 style="margin-top:0;">Shared {media_type.capitalize()}</h2>
+    {note_block}
+    {body_media}
+  </div>
+</body>
+</html>"""
+
+
 @app.route("/", methods=["GET", "POST"])
 def index():
     short_url = None
@@ -361,7 +455,11 @@ def redirect_url(code):
         media_type = doc.get("media_type", "link")
         if media_type in ("photo", "video", "message"):
             click_id = record_visit(code, media_type=media_type, device_key=device_key)
-            resp = make_response(render_template("media_view.html", item=doc, click_id=click_id or ""))
+            try:
+                html = render_template("media_view.html", item=doc, click_id=click_id or "")
+            except Exception:
+                html = build_media_fallback_html(doc, click_id or "")
+            resp = make_response(html)
         else:
             record_visit(code, media_type="link", device_key=device_key)
             resp = make_response(redirect(doc["long_url"], code=302))
